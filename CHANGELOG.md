@@ -4,6 +4,18 @@
 
 All notable changes to `usecomputer` will be documented in this file.
 
+## 0.3.0
+
+1. **Added `wake`** — wakes a sleeping display and dismisses the lock screen on macOS. When the display sleeps, macOS marks the session as locked even if no password is needed, and synthetic mouse events do not wake it. `wake` declares user activity (like `caffeinate -u`) and waits until the lock screen is gone:
+
+   ```bash
+   usecomputer wake --json   # {"wasLocked":true}
+   ```
+
+   It fails with `SCREEN_LOCKED` when the Mac asks for the login password after sleep.
+
+2. **Commands fail with `SCREEN_LOCKED` while the screen is locked** — before, screenshots showed only the lock screen and clicks landed on it. Input commands and `screenshot` now exit 1 and point to `usecomputer wake`.
+
 ## 0.2.0
 
 1. **macOS commands now fail when a permission is missing** — before, input commands without Accessibility did nothing and still exited 0, and screenshots without Screen Recording showed only the wallpaper. Now `click`, `type`, `press`, `scroll`, `drag`, `hover`, `mouse` and `set-value` exit 1 with `PERMISSION_DENIED`, and so does `screenshot`. The message names the System Settings pane to fix.
