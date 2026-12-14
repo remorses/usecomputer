@@ -257,8 +257,17 @@ output.
 3. **Stale screenshots** — the most common source of bugs. Always take a
    fresh screenshot after each action. The UI changes constantly.
 
-4. **Permission errors on macOS** — enable Accessibility permission for
-   your terminal app in System Settings > Privacy & Security > Accessibility.
+4. **`PERMISSION_DENIED` on macOS** — input commands need Accessibility and
+   `screenshot` needs Screen Recording for the app that runs usecomputer
+   (System Settings > Privacy & Security). Grant it to the terminal or agent app.
 
 5. **X11 errors on Linux** — ensure `DISPLAY` is set. For XWayland, screenshot
    falls back to XGetImage automatically if XShm fails.
+
+6. **Typing does nothing in a password sheet** — macOS drops synthetic keys in
+   secure sheets (passkey "Enter the computer account password"). Use
+   `set-value` with the app's pid instead. See the `approving-passkeys` skill:
+
+   ```bash
+   security find-generic-password -a "$USER" -s mac-login -w | usecomputer set-value --stdin --confirm --pid 36717
+   ```
