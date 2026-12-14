@@ -175,6 +175,12 @@ const TypeText = zeke.cmd("type [text]", "Type text using keyboard")
     .option("--chunk-delay [ms]", "Delay in milliseconds between chunks")
     .option("--max-length [n]", "Fail when input text exceeds this maximum length");
 
+const SetValue = zeke.cmd("set-value [text]", "Set the focused field's value through Accessibility (macOS). Works in password sheets that drop typed keys, like the passkey 'Enter the computer account password' sheet. Pipe secrets with --stdin so they never appear in argv")
+    .option("--stdin", "Read the value from stdin instead of [text]. Trailing newlines are removed")
+    .option("--confirm", "Then confirm the field, like pressing Return")
+    .option("--pid [pid]", "Use the focused field of this app (ownerPid from `window list --json`). Without it the system-wide focus is used, which fails for passkey sheets")
+    .example("security find-generic-password -a me -s mac-login -w | usecomputer set-value --stdin --confirm --pid 36717");
+
 const Press = zeke.cmd("press <key>", "Press a key or key combination")
     .option("--count [n]", "Number of times to press")
     .option("--delay [ms]", "Delay between presses in ms");
@@ -509,6 +515,46 @@ fn typeTextAction(args: TypeText.Args, opts: TypeText.Options) !void {
             printError(result);
             return error.CommandFailed;
         }
+    }
+}
+
+fn setValueAction(args: SetValue.Args, opts: SetValue.Options) !void {
+    const stderr = getStderr();
+    if (opts.stdin and args.text != null) {
+        try stderr.print("error: use either [text] or --stdin, not both\n", .{});
+        return error.MissingArgument;
+    }
+
+    var gpa = std.heap.GeneralPurposeAllocator(.{}){};
+    defer _ = gpa.deinit();
+    const allocator = gpa.allocator();
+
+    const raw: []const u8 = if (opts.stdin)
+        readAllStdin(allocator) catch {
+            try stderr.print("error: failed to read from stdin\n", .{});
+            return error.StdinReadFailed;
+        }
+    else
+        args.text orelse {
+            try stderr.print("error: text argument or --stdin required\n", .{});
+            return error.MissingArgument;
+        };
+    defer if (opts.stdin) {
+        // Wipe secrets read from stdin before freeing them.
+        std.crypto.secureZero(u8, @constCast(raw));
+        allocator.free(raw);
+    };
+
+    // `security ... -w` and `echo` end with a newline that is not part of the value.
+    const text = if (opts.stdin) std.mem.trimRight(u8, raw, "\r\n") else raw;
+    const pid: ?f64 = if (opts.pid) |p| (parseF64(p) orelse {
+        try stderr.print("error: --pid must be a number\n", .{});
+        return error.CommandFailed;
+    }) else null;
+    const result = lib.setValue(.{ .text = text, .confirm = opts.confirm, .pid = pid });
+    if (!result.ok) {
+        printError(result);
+        return error.CommandFailed;
     }
 }
 
@@ -970,6 +1016,7 @@ pub fn main() !void {
         Click.bind(clickAction),
         DebugPoint.bind(debugPointAction),
         TypeText.bind(typeTextAction),
+        SetValue.bind(setValueAction),
         Press.bind(pressAction),
         Scroll.bind(scrollAction),
         Drag.bind(dragAction),

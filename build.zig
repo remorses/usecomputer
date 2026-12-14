@@ -10,6 +10,7 @@ const LIB_NAME = "usecomputer";
 /// Link platform-specific libraries needed by the native core.
 fn linkPlatformDeps(mod: *std.Build.Module, target_os: std.Target.Os.Tag) void {
     if (target_os == .macos) {
+        mod.linkFramework("ApplicationServices", .{});
         mod.linkFramework("CoreGraphics", .{});
         mod.linkFramework("CoreFoundation", .{});
         mod.linkFramework("ImageIO", .{});

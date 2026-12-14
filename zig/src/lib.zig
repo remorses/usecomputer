@@ -13,6 +13,7 @@ const window = @import("window.zig");
 const build_options = @import("build_options");
 const napigen = if (build_options.enable_napigen) @import("napigen") else undefined;
 const c_macos = if (builtin.target.os.tag == .macos) @cImport({
+    @cInclude("ApplicationServices/ApplicationServices.h");
     @cInclude("CoreGraphics/CoreGraphics.h");
     @cInclude("CoreFoundation/CoreFoundation.h");
     @cInclude("ImageIO/ImageIO.h");
@@ -177,6 +178,17 @@ fn failCommand(command: []const u8, code: []const u8, message: []const u8) Comma
             .command = command,
         },
     };
+}
+
+const accessibility_permission_message = "macOS Accessibility permission is missing, so input events would be dropped silently. Grant it in System Settings > Privacy & Security > Accessibility to the app that runs usecomputer (for a launchd service, add its binary)";
+const screen_recording_permission_message = "macOS Screen Recording permission is missing, so screenshots would show only the wallpaper. Grant it in System Settings > Privacy & Security > Screen Recording to the app that runs usecomputer (for a launchd service, add its binary)";
+
+// macOS drops synthetic input and Accessibility calls silently when the
+// process is not trusted, so every input command checks this first.
+fn macosAccessibilityError(command: []const u8) ?CommandResult {
+    if (builtin.target.os.tag != .macos) return null;
+    if (c.AXIsProcessTrusted() != 0) return null;
+    return failCommand(command, "PERMISSION_DENIED", accessibility_permission_message);
 }
 
 fn okData(comptime T: type, value: T) DataResult(T) {
@@ -432,17 +444,39 @@ pub fn screenshot(input: ScreenshotInput) DataResult(ScreenshotOutput) {
         return failData(ScreenshotOutput, "screenshot", "UNSUPPORTED_PLATFORM", "screenshot is unsupported on this platform");
     }
 
+    if (!c.CGPreflightScreenCaptureAccess()) {
+        return failData(ScreenshotOutput, "screenshot", "PERMISSION_DENIED", screen_recording_permission_message);
+    }
+
+    var region = input.region;
+    var display_index = input.display;
     if (input.window) |window_id| {
-        const output = captureMacosWindowScreenshot(window_id, output_path) catch {
-            return failData(ScreenshotOutput, "screenshot", "CAPTURE_FAILED", "failed to capture screenshot image");
-        };
-        return okData(ScreenshotOutput, output);
+        if (captureMacosWindowScreenshot(window_id, output_path)) |output| {
+            return okData(ScreenshotOutput, output);
+        } else |err| {
+            if (err != error.WindowCaptureMismatch) {
+                return failData(ScreenshotOutput, "screenshot", "CAPTURE_FAILED", "failed to capture screenshot image");
+            }
+            // `screencapture -l` returns the parent window for sheets (passkey
+            // and password dialogs). Capture the sheet's screen region instead.
+            const info = findWindowInfoById(normalizeWindowId(window_id) catch unreachable) catch {
+                return failData(ScreenshotOutput, "screenshot", "CAPTURE_FAILED", "failed to capture screenshot image");
+            };
+            const bounds = DesktopRect{ .x = info.bounds.x, .y = info.bounds.y, .width = info.bounds.width, .height = info.bounds.height };
+            const display = resolveDisplayForRect(cgRectFromDesktopRect(bounds)) catch {
+                return failData(ScreenshotOutput, "screenshot", "CAPTURE_FAILED", "failed to capture screenshot image");
+            };
+            // --region is relative to the selected display.
+            const local = rectInDisplaySpace(desktopRectFromCGRect(display.bounds), bounds);
+            region = .{ .x = local.x, .y = local.y, .width = local.width, .height = local.height };
+            display_index = @floatFromInt(display.index);
+        }
     }
 
     const capture = createScreenshotImage(.{
-        .display_index = input.display,
-        .window_id = input.window,
-        .region = input.region,
+        .display_index = display_index,
+        .window_id = null,
+        .region = region,
     }) catch {
         return failData(ScreenshotOutput, "screenshot", "CAPTURE_FAILED", "failed to capture screenshot image");
     };
@@ -491,6 +525,12 @@ fn captureMacosWindowScreenshot(window_id: f64, output_path: []const u8) !Screen
     const image_width = @as(f64, @floatFromInt(c.CGImageGetWidth(captured_image)));
     const image_height = @as(f64, @floatFromInt(c.CGImageGetHeight(captured_image)));
     const long_edge = @max(image_width, image_height);
+
+    // The coord-map assumes the image shows exactly the window bounds.
+    const bounds_aspect = window_info.bounds.width / window_info.bounds.height;
+    if (@abs(image_width / image_height - bounds_aspect) > bounds_aspect * 0.02) {
+        return error.WindowCaptureMismatch;
+    }
 
     var final_width = image_width;
     var final_height = image_height;
@@ -1330,6 +1370,7 @@ fn writeLinuxScreenshotPng(input: struct {
 }
 
 pub fn click(input: ClickInput) CommandResult {
+    if (macosAccessibilityError("click")) |result| return result;
     const click_count: u32 = if (input.count) |count| blk: {
         const normalized = @as(i64, @intFromFloat(std.math.round(count)));
         if (normalized <= 0) {
@@ -1432,6 +1473,7 @@ pub fn click(input: ClickInput) CommandResult {
 }
 
 pub fn mouseMove(input: MouseMoveInput) CommandResult {
+    if (macosAccessibilityError("mouse-move")) |result| return result;
     switch (builtin.target.os.tag) {
         .macos => {
             const point: c.CGPoint = .{
@@ -1481,6 +1523,7 @@ fn handleMouseButtonInput(args: struct {
     input: MouseButtonInput,
     is_down: bool,
 }) CommandResult {
+    if (macosAccessibilityError("mouse-button")) |result| return result;
     const button_kind = resolveMouseButton(args.input.button orelse "left") catch {
         return failCommand("mouse-button", "INVALID_INPUT", "invalid mouse button");
     };
@@ -1612,6 +1655,7 @@ fn evalDragPoint(from: Point, to: Point, cp: ?Point, t: f64) Point {
 }
 
 pub fn drag(input: DragInput) CommandResult {
+    if (macosAccessibilityError("drag")) |result| return result;
     const button_kind = resolveMouseButton(input.button orelse "left") catch {
         return failCommand("drag", "INVALID_INPUT", "invalid drag button");
     };
@@ -1922,6 +1966,7 @@ pub fn windowList() DataResult([]const u8) {
 }
 
 pub fn typeText(input: TypeTextInput) CommandResult {
+    if (macosAccessibilityError("type-text")) |result| return result;
     switch (builtin.target.os.tag) {
         .macos => {
             typeTextMacos(input) catch |err| {
@@ -1947,7 +1992,67 @@ pub fn typeText(input: TypeTextInput) CommandResult {
     }
 }
 
+pub const SetValueInput = struct {
+    text: []const u8,
+    confirm: ?bool = null,
+    // App whose focused element gets the value. Needed for passkey password
+    // sheets: the system-wide focus query fails there with kAXErrorCannotComplete.
+    pid: ?f64 = null,
+};
+
+// Writes the focused element's value through Accessibility instead of key
+// events. macOS password sheets (passkeys, Passwords) drop synthetic keys but
+// accept this. `confirm` then performs AXConfirm, like pressing Return.
+pub fn setValue(input: SetValueInput) CommandResult {
+    if (builtin.target.os.tag != .macos) {
+        return failCommand("set-value", "UNSUPPORTED_PLATFORM", "set-value is only supported on macOS");
+    }
+    if (macosAccessibilityError("set-value")) |result| return result;
+    setValueMacos(input) catch |err| {
+        return failCommand("set-value", "AX_FAILED", @errorName(err));
+    };
+    return okCommand();
+}
+
+fn createCfString(text: []const u8) !c.CFStringRef {
+    return c.CFStringCreateWithBytes(null, text.ptr, @intCast(text.len), c.kCFStringEncodingUTF8, 0) orelse error.StringCreateFailed;
+}
+
+fn setValueMacos(input: SetValueInput) !void {
+    const root = if (input.pid) |pid|
+        c.AXUIElementCreateApplication(@intFromFloat(pid)) orelse return error.AppElementFailed
+    else
+        c.AXUIElementCreateSystemWide() orelse return error.SystemElementFailed;
+    defer c.CFRelease(root);
+
+    const focused_attribute = try createCfString("AXFocusedUIElement");
+    defer c.CFRelease(focused_attribute);
+    var focused_ref: c.CFTypeRef = null;
+    if (c.AXUIElementCopyAttributeValue(root, focused_attribute, &focused_ref) != c.kAXErrorSuccess or focused_ref == null) {
+        return if (input.pid == null) error.NoFocusedElementPassPid else error.NoFocusedElement;
+    }
+    defer c.CFRelease(focused_ref);
+    const focused: c.AXUIElementRef = @ptrCast(@constCast(focused_ref));
+
+    const value_attribute = try createCfString("AXValue");
+    defer c.CFRelease(value_attribute);
+    const value = try createCfString(input.text);
+    defer c.CFRelease(value);
+    if (c.AXUIElementSetAttributeValue(focused, value_attribute, value) != c.kAXErrorSuccess) {
+        return error.SetValueFailed;
+    }
+
+    if (input.confirm orelse false) {
+        const confirm_action = try createCfString("AXConfirm");
+        defer c.CFRelease(confirm_action);
+        if (c.AXUIElementPerformAction(focused, confirm_action) != c.kAXErrorSuccess) {
+            return error.ConfirmFailed;
+        }
+    }
+}
+
 pub fn press(input: PressInput) CommandResult {
+    if (macosAccessibilityError("press")) |result| return result;
     switch (builtin.target.os.tag) {
         .macos => {
             pressMacos(input) catch |err| {
@@ -1974,6 +2079,7 @@ pub fn press(input: PressInput) CommandResult {
 }
 
 pub fn scroll(input: ScrollInput) CommandResult {
+    if (macosAccessibilityError("scroll")) |result| return result;
     scroll_impl.scroll(.{
         .direction = input.direction,
         .amount = input.amount,
@@ -2668,7 +2774,8 @@ fn captureMacosWindowToPath(window_id: u32, output_path: []const u8) !void {
     defer std.heap.c_allocator.free(window_flag);
 
     var child = std.process.Child.init(
-        &.{ "screencapture", "-x", window_flag, output_path },
+        // -o drops the window shadow, so the image matches the window bounds in the coord-map.
+        &.{ "screencapture", "-x", "-o", window_flag, output_path },
         std.heap.c_allocator,
     );
     child.stdin_behavior = .Ignore;
@@ -3428,6 +3535,7 @@ fn initModule(js: *napigen.JsContext, exports: napigen.napi_value) !napigen.napi
     try js.setNamedProperty(exports, "click", try js.createFunction(click));
     try js.setNamedProperty(exports, "typeText", try js.createFunction(typeText));
     try js.setNamedProperty(exports, "press", try js.createFunction(press));
+    try js.setNamedProperty(exports, "setValue", try js.createFunction(setValue));
     try js.setNamedProperty(exports, "scroll", try js.createFunction(scroll));
     try js.setNamedProperty(exports, "drag", try js.createFunction(drag));
     try js.setNamedProperty(exports, "hover", try js.createFunction(hover));
