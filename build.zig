@@ -11,6 +11,7 @@ const LIB_NAME = "usecomputer";
 fn linkPlatformDeps(mod: *std.Build.Module, target_os: std.Target.Os.Tag) void {
     if (target_os == .macos) {
         mod.linkFramework("ApplicationServices", .{});
+        mod.linkFramework("IOKit", .{});
         mod.linkFramework("CoreGraphics", .{});
         mod.linkFramework("CoreFoundation", .{});
         mod.linkFramework("ImageIO", .{});

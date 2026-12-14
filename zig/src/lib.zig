@@ -50,6 +50,13 @@ const ax = if (builtin.target.os.tag == .macos) struct {
     extern fn AXUIElementPerformAction(element: Element, action: c.CFStringRef) i32;
 } else struct {};
 
+// IOKit power management, declared by hand like `ax`.
+const iokit = if (builtin.target.os.tag == .macos) struct {
+    const user_active_local: u32 = 0; // kIOPMUserActiveLocal
+    extern fn IOPMAssertionDeclareUserActivity(name: c.CFStringRef, user_type: u32, assertion_id: *u32) i32;
+    extern fn IOPMAssertionRelease(assertion_id: u32) i32;
+} else struct {};
+
 const mac_keycode = struct {
     const a = 0x00;
     const s = 0x01;
@@ -196,12 +203,66 @@ fn failCommand(command: []const u8, code: []const u8, message: []const u8) Comma
 const accessibility_permission_message = "macOS Accessibility permission is missing, so input events would be dropped silently. Grant it in System Settings > Privacy & Security > Accessibility to the app that runs usecomputer (for a launchd service, add its binary)";
 const screen_recording_permission_message = "macOS Screen Recording permission is missing, so screenshots would show only the wallpaper. Grant it in System Settings > Privacy & Security > Screen Recording to the app that runs usecomputer (for a launchd service, add its binary)";
 
+const screen_locked_message = "the screen is locked or the display is asleep, so input would go to the lock screen. Run `usecomputer wake` first";
+
 // macOS drops synthetic input and Accessibility calls silently when the
-// process is not trusted, so every input command checks this first.
-fn macosAccessibilityError(command: []const u8) ?CommandResult {
+// process is not trusted, and sends it to the lock screen while the session
+// is locked, so every input command checks both first.
+fn macosInputError(command: []const u8) ?CommandResult {
     if (builtin.target.os.tag != .macos) return null;
-    if (ax.AXIsProcessTrusted() != 0) return null;
-    return failCommand(command, "PERMISSION_DENIED", accessibility_permission_message);
+    if (ax.AXIsProcessTrusted() == 0) {
+        return failCommand(command, "PERMISSION_DENIED", accessibility_permission_message);
+    }
+    if (macosSessionLocked()) return failCommand(command, "SCREEN_LOCKED", screen_locked_message);
+    return null;
+}
+
+// True while loginwindow covers the session: a real lock, and also a sleeping
+// display, which macOS marks as locked even when no password is required.
+fn macosSessionLocked() bool {
+    const session = c.CGSessionCopyCurrentDictionary() orelse return false;
+    defer c.CFRelease(session);
+    const key = createCfString("CGSSessionScreenIsLocked") catch return false;
+    defer c.CFRelease(key);
+    const value = c.CFDictionaryGetValue(session, key) orelse return false;
+    return c.CFBooleanGetValue(@ptrCast(value)) != 0;
+}
+
+pub const WakeInput = struct {
+    timeoutMs: ?f64 = null,
+};
+
+pub const WakeOutput = struct {
+    wasLocked: bool,
+};
+
+// Synthetic mouse events do not wake a sleeping display. A user-activity power
+// assertion does (same as `caffeinate -u`), and the lock screen goes away when
+// macOS does not ask for a password after sleep.
+pub fn wake(input: WakeInput) DataResult(WakeOutput) {
+    if (builtin.target.os.tag != .macos) {
+        return failData(WakeOutput, "wake", "UNSUPPORTED_PLATFORM", "wake is only supported on macOS");
+    }
+    const was_locked = macosSessionLocked();
+    const name = createCfString("usecomputer wake") catch {
+        return failData(WakeOutput, "wake", "WAKE_FAILED", "failed to create assertion name");
+    };
+    defer c.CFRelease(name);
+    var assertion_id: u32 = 0;
+    if (iokit.IOPMAssertionDeclareUserActivity(name, iokit.user_active_local, &assertion_id) != 0) {
+        return failData(WakeOutput, "wake", "WAKE_FAILED", "failed to declare user activity");
+    }
+    defer _ = iokit.IOPMAssertionRelease(assertion_id);
+
+    const timeout_ms: u64 = if (input.timeoutMs) |value| @intFromFloat(@max(value, 0)) else 5000;
+    var waited_ms: u64 = 0;
+    while (macosSessionLocked()) : (waited_ms += 100) {
+        if (waited_ms >= timeout_ms) {
+            return failData(WakeOutput, "wake", "SCREEN_LOCKED", "the display is awake but the screen is still locked: it needs the login password");
+        }
+        std.Thread.sleep(100 * std.time.ns_per_ms);
+    }
+    return okData(WakeOutput, .{ .wasLocked = was_locked });
 }
 
 fn okData(comptime T: type, value: T) DataResult(T) {
@@ -459,6 +520,9 @@ pub fn screenshot(input: ScreenshotInput) DataResult(ScreenshotOutput) {
 
     if (!c.CGPreflightScreenCaptureAccess()) {
         return failData(ScreenshotOutput, "screenshot", "PERMISSION_DENIED", screen_recording_permission_message);
+    }
+    if (macosSessionLocked()) {
+        return failData(ScreenshotOutput, "screenshot", "SCREEN_LOCKED", "the screen is locked or the display is asleep, so the capture would show only the lock screen. Run `usecomputer wake` first");
     }
 
     var region = input.region;
@@ -1383,7 +1447,7 @@ fn writeLinuxScreenshotPng(input: struct {
 }
 
 pub fn click(input: ClickInput) CommandResult {
-    if (macosAccessibilityError("click")) |result| return result;
+    if (macosInputError("click")) |result| return result;
     const click_count: u32 = if (input.count) |count| blk: {
         const normalized = @as(i64, @intFromFloat(std.math.round(count)));
         if (normalized <= 0) {
@@ -1486,7 +1550,7 @@ pub fn click(input: ClickInput) CommandResult {
 }
 
 pub fn mouseMove(input: MouseMoveInput) CommandResult {
-    if (macosAccessibilityError("mouse-move")) |result| return result;
+    if (macosInputError("mouse-move")) |result| return result;
     switch (builtin.target.os.tag) {
         .macos => {
             const point: c.CGPoint = .{
@@ -1536,7 +1600,7 @@ fn handleMouseButtonInput(args: struct {
     input: MouseButtonInput,
     is_down: bool,
 }) CommandResult {
-    if (macosAccessibilityError("mouse-button")) |result| return result;
+    if (macosInputError("mouse-button")) |result| return result;
     const button_kind = resolveMouseButton(args.input.button orelse "left") catch {
         return failCommand("mouse-button", "INVALID_INPUT", "invalid mouse button");
     };
@@ -1668,7 +1732,7 @@ fn evalDragPoint(from: Point, to: Point, cp: ?Point, t: f64) Point {
 }
 
 pub fn drag(input: DragInput) CommandResult {
-    if (macosAccessibilityError("drag")) |result| return result;
+    if (macosInputError("drag")) |result| return result;
     const button_kind = resolveMouseButton(input.button orelse "left") catch {
         return failCommand("drag", "INVALID_INPUT", "invalid drag button");
     };
@@ -1979,7 +2043,7 @@ pub fn windowList() DataResult([]const u8) {
 }
 
 pub fn typeText(input: TypeTextInput) CommandResult {
-    if (macosAccessibilityError("type-text")) |result| return result;
+    if (macosInputError("type-text")) |result| return result;
     switch (builtin.target.os.tag) {
         .macos => {
             typeTextMacos(input) catch |err| {
@@ -2020,7 +2084,7 @@ pub fn setValue(input: SetValueInput) CommandResult {
     if (builtin.target.os.tag != .macos) {
         return failCommand("set-value", "UNSUPPORTED_PLATFORM", "set-value is only supported on macOS");
     }
-    if (macosAccessibilityError("set-value")) |result| return result;
+    if (macosInputError("set-value")) |result| return result;
     setValueMacos(input) catch |err| {
         return failCommand("set-value", "AX_FAILED", @errorName(err));
     };
@@ -2065,7 +2129,7 @@ fn setValueMacos(input: SetValueInput) !void {
 }
 
 pub fn press(input: PressInput) CommandResult {
-    if (macosAccessibilityError("press")) |result| return result;
+    if (macosInputError("press")) |result| return result;
     switch (builtin.target.os.tag) {
         .macos => {
             pressMacos(input) catch |err| {
@@ -2092,7 +2156,7 @@ pub fn press(input: PressInput) CommandResult {
 }
 
 pub fn scroll(input: ScrollInput) CommandResult {
-    if (macosAccessibilityError("scroll")) |result| return result;
+    if (macosInputError("scroll")) |result| return result;
     scroll_impl.scroll(.{
         .direction = input.direction,
         .amount = input.amount,
@@ -3549,6 +3613,7 @@ fn initModule(js: *napigen.JsContext, exports: napigen.napi_value) !napigen.napi
     try js.setNamedProperty(exports, "typeText", try js.createFunction(typeText));
     try js.setNamedProperty(exports, "press", try js.createFunction(press));
     try js.setNamedProperty(exports, "setValue", try js.createFunction(setValue));
+    try js.setNamedProperty(exports, "wake", try js.createFunction(wake));
     try js.setNamedProperty(exports, "scroll", try js.createFunction(scroll));
     try js.setNamedProperty(exports, "drag", try js.createFunction(drag));
     try js.setNamedProperty(exports, "hover", try js.createFunction(hover));

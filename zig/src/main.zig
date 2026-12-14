@@ -181,6 +181,10 @@ const SetValue = zeke.cmd("set-value [text]", "Set the focused field's value thr
     .option("--pid [pid]", "Use the focused field of this app (ownerPid from `window list --json`). Without it the system-wide focus is used, which fails for passkey sheets")
     .example("security find-generic-password -a me -s mac-login -w | usecomputer set-value --stdin --confirm --pid 36717");
 
+const Wake = zeke.cmd("wake", "Wake the display and dismiss the lock screen (macOS). A sleeping display marks the session locked, so other commands fail with SCREEN_LOCKED until you run this. Fails with SCREEN_LOCKED when the Mac asks for the login password after sleep")
+    .option("--timeout [ms]", "How long to wait for the lock screen to go away (default 5000)")
+    .option("--json", "Output as JSON");
+
 const Press = zeke.cmd("press <key>", "Press a key or key combination")
     .option("--count [n]", "Number of times to press")
     .option("--delay [ms]", "Delay between presses in ms");
@@ -555,6 +559,21 @@ fn setValueAction(args: SetValue.Args, opts: SetValue.Options) !void {
     if (!result.ok) {
         printError(result);
         return error.CommandFailed;
+    }
+}
+
+fn wakeAction(_: Wake.Args, opts: Wake.Options) !void {
+    const result = lib.wake(.{ .timeoutMs = if (opts.timeout) |t| parseF64(t) else null });
+    if (!result.ok) {
+        printError(result);
+        return error.CommandFailed;
+    }
+    const data = result.data.?;
+    const stdout = getStdout();
+    if (opts.json) {
+        try stdout.print("{{\"wasLocked\":{}}}\n", .{data.wasLocked});
+    } else {
+        try stdout.print("{s}\n", .{if (data.wasLocked) "woke the display, screen unlocked" else "screen already awake"});
     }
 }
 
@@ -1017,6 +1036,7 @@ pub fn main() !void {
         DebugPoint.bind(debugPointAction),
         TypeText.bind(typeTextAction),
         SetValue.bind(setValueAction),
+        Wake.bind(wakeAction),
         Press.bind(pressAction),
         Scroll.bind(scrollAction),
         Drag.bind(dragAction),
