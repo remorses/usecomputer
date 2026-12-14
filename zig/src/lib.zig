@@ -236,9 +236,22 @@ pub const WakeOutput = struct {
     wasLocked: bool,
 };
 
-// Synthetic mouse events do not wake a sleeping display. A user-activity power
-// assertion does (same as `caffeinate -u`), and the lock screen goes away when
-// macOS does not ask for a password after sleep.
+// A Shift key press posted at the HID tap, like a real key press. loginwindow
+// only dismisses its passwordless lock screen on input events.
+fn postShiftPress() void {
+    const shift_key_code = 56;
+    const down = c.CGEventCreateKeyboardEvent(null, shift_key_code, true) orelse return;
+    defer c.CFRelease(down);
+    c.CGEventPost(c.kCGHIDEventTap, down);
+    const up = c.CGEventCreateKeyboardEvent(null, shift_key_code, false) orelse return;
+    defer c.CFRelease(up);
+    c.CGEventPost(c.kCGHIDEventTap, up);
+}
+
+// Synthetic events do not wake a sleeping display. A user-activity power
+// assertion does (same as `caffeinate -u`). On an awake display the
+// passwordless lock screen stays until an input event: a Shift press dismisses
+// it (tested Dec 2026; the assertion alone left CGSSessionScreenIsLocked set).
 pub fn wake(input: WakeInput) DataResult(WakeOutput) {
     if (builtin.target.os.tag != .macos) {
         return failData(WakeOutput, "wake", "UNSUPPORTED_PLATFORM", "wake is only supported on macOS");
@@ -257,6 +270,8 @@ pub fn wake(input: WakeInput) DataResult(WakeOutput) {
     const timeout_ms: u64 = if (input.timeoutMs) |value| @intFromFloat(@max(value, 0)) else 5000;
     var waited_ms: u64 = 0;
     while (macosSessionLocked()) : (waited_ms += 100) {
+        // Once a second, after the display had time to wake.
+        if (waited_ms % 1000 == 500) postShiftPress();
         if (waited_ms >= timeout_ms) {
             return failData(WakeOutput, "wake", "SCREEN_LOCKED", "the display is awake but the screen is still locked: it needs the login password");
         }

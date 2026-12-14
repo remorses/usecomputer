@@ -4,6 +4,10 @@
 
 All notable changes to `usecomputer` will be documented in this file.
 
+## Unreleased
+
+1. **`wake` now dismisses a lock screen that needs no password.** After the display woke, macOS could keep its lock screen up until a real input event, so `wake` failed with `SCREEN_LOCKED` on Macs with no password after sleep. `wake` now also presses Shift once a second until the lock screen is gone.
+
 ## 0.3.0
 
 1. **Added `wake`** — wakes a sleeping display and dismisses the lock screen on macOS. When the display sleeps, macOS marks the session as locked even if no password is needed, and synthetic mouse events do not wake it. `wake` declares user activity (like `caffeinate -u`) and waits until the lock screen is gone:

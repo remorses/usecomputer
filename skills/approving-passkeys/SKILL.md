@@ -67,8 +67,13 @@ security find-generic-password -a "$USER" -s mac-login >/dev/null && echo stored
    the lock screen and every command fails with `SCREEN_LOCKED`. Do not wait for the user:
 
    ```bash
-   usecomputer wake --json   # {"wasLocked":true} → awake. SCREEN_LOCKED here = real password lock, ask the user
+   usecomputer wake --json   # {"wasLocked":true} → awake and unlocked
    ```
+
+   `wake` declares user activity, then presses Shift until the passwordless lock screen
+   goes away. Only a `SCREEN_LOCKED` from a build that has this (Dec 2026) is a real
+   password lock; then ask the user. Check yourself before asking: `sysadminctl
+   -screenLock status` prints `screenLock is off` when sleep needs no password.
 
 1. Start the request in the page, for example with playwriter. The tab must be the
    **visible** tab of its window, otherwise Chrome fails with `NotAllowedError` ("page
@@ -121,12 +126,18 @@ npm asks for 2FA when approving a staged version on
 usecomputer wake --json
 # playwriter, in the user's signed-in Chrome tab:
 #   await page.bringToFront()
-#   await page.getByRole('button', { name: 'Approve usecomputer@0.2.0' }).click()
-#   await page.getByRole('button', { name: 'Use security key' }).click()
+#   several versions: check every input[type=checkbox] ("Add to batch"),
+#     then button "Approve (N)", then "Approve packages" in the modal
+#   one version: button "Approve usecomputer@0.2.0"
+#   await page.locator('button', { hasText: 'Use security key' }).click()
 usecomputer window list --json | jq -c '.[] | select(.ownerName == "Google Chrome" and .title == "") | {id, ownerPid, x, y, width, height}'
-# "Sign In" sheet (486 × 312): screenshot, check it says npmjs.com, click Continue
-# password sheet (260 × 323): set-value from Keychain, click Unlock
+# "Sign In" sheet (486 × 312): Continue at window x+424, y+279 (points)
+# password sheet (260 × 323): set-value from Keychain, Unlock at window x+188, y+293
 ```
+
+Use `locator('button', { hasText })` on npmjs.com: under patchright `getByRole` hangs there
+until the execute times out. The sheet positions above are fixed, so a script can click
+them without screenshots (tested Dec 2026).
 
 The page then redirects to `staged-packages/?approvedStageId=<id>` with the alert
 "<name>@<version> published successfully". If Chrome shows "Something went wrong · The
