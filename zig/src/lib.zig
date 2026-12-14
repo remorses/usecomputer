@@ -13,7 +13,6 @@ const window = @import("window.zig");
 const build_options = @import("build_options");
 const napigen = if (build_options.enable_napigen) @import("napigen") else undefined;
 const c_macos = if (builtin.target.os.tag == .macos) @cImport({
-    @cInclude("ApplicationServices/ApplicationServices.h");
     @cInclude("CoreGraphics/CoreGraphics.h");
     @cInclude("CoreFoundation/CoreFoundation.h");
     @cInclude("ImageIO/ImageIO.h");
@@ -36,6 +35,20 @@ const c_x11 = if (builtin.target.os.tag == .linux) @cImport({
 
 const c = c_macos;
 const screenshot_max_long_edge_px: f64 = 1568;
+
+// Accessibility API (HIServices). Declared by hand: importing
+// ApplicationServices.h pulls Security headers that need libDER, which the
+// CommandLineTools SDK lacks when cross-compiling x86_64-macos.
+const ax = if (builtin.target.os.tag == .macos) struct {
+    const Element = *opaque {};
+    const success: i32 = 0;
+    extern fn AXIsProcessTrusted() u8;
+    extern fn AXUIElementCreateSystemWide() ?Element;
+    extern fn AXUIElementCreateApplication(pid: c_int) ?Element;
+    extern fn AXUIElementCopyAttributeValue(element: Element, attribute: c.CFStringRef, value: *c.CFTypeRef) i32;
+    extern fn AXUIElementSetAttributeValue(element: Element, attribute: c.CFStringRef, value: c.CFTypeRef) i32;
+    extern fn AXUIElementPerformAction(element: Element, action: c.CFStringRef) i32;
+} else struct {};
 
 const mac_keycode = struct {
     const a = 0x00;
@@ -187,7 +200,7 @@ const screen_recording_permission_message = "macOS Screen Recording permission i
 // process is not trusted, so every input command checks this first.
 fn macosAccessibilityError(command: []const u8) ?CommandResult {
     if (builtin.target.os.tag != .macos) return null;
-    if (c.AXIsProcessTrusted() != 0) return null;
+    if (ax.AXIsProcessTrusted() != 0) return null;
     return failCommand(command, "PERMISSION_DENIED", accessibility_permission_message);
 }
 
@@ -2020,32 +2033,32 @@ fn createCfString(text: []const u8) !c.CFStringRef {
 
 fn setValueMacos(input: SetValueInput) !void {
     const root = if (input.pid) |pid|
-        c.AXUIElementCreateApplication(@intFromFloat(pid)) orelse return error.AppElementFailed
+        ax.AXUIElementCreateApplication(@intFromFloat(pid)) orelse return error.AppElementFailed
     else
-        c.AXUIElementCreateSystemWide() orelse return error.SystemElementFailed;
+        ax.AXUIElementCreateSystemWide() orelse return error.SystemElementFailed;
     defer c.CFRelease(root);
 
     const focused_attribute = try createCfString("AXFocusedUIElement");
     defer c.CFRelease(focused_attribute);
     var focused_ref: c.CFTypeRef = null;
-    if (c.AXUIElementCopyAttributeValue(root, focused_attribute, &focused_ref) != c.kAXErrorSuccess or focused_ref == null) {
+    if (ax.AXUIElementCopyAttributeValue(root, focused_attribute, &focused_ref) != ax.success or focused_ref == null) {
         return if (input.pid == null) error.NoFocusedElementPassPid else error.NoFocusedElement;
     }
     defer c.CFRelease(focused_ref);
-    const focused: c.AXUIElementRef = @ptrCast(@constCast(focused_ref));
+    const focused: ax.Element = @ptrCast(@constCast(focused_ref));
 
     const value_attribute = try createCfString("AXValue");
     defer c.CFRelease(value_attribute);
     const value = try createCfString(input.text);
     defer c.CFRelease(value);
-    if (c.AXUIElementSetAttributeValue(focused, value_attribute, value) != c.kAXErrorSuccess) {
+    if (ax.AXUIElementSetAttributeValue(focused, value_attribute, value) != ax.success) {
         return error.SetValueFailed;
     }
 
     if (input.confirm orelse false) {
         const confirm_action = try createCfString("AXConfirm");
         defer c.CFRelease(confirm_action);
-        if (c.AXUIElementPerformAction(focused, confirm_action) != c.kAXErrorSuccess) {
+        if (ax.AXUIElementPerformAction(focused, confirm_action) != ax.success) {
             return error.ConfirmFailed;
         }
     }
