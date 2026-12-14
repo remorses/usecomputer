@@ -1,8 +1,10 @@
 # CI for usecomputer: build native Zig binaries per platform and upload
 # them as artifacts. Releases are staged on npm from these artifacts by
-# an agent (npm stage publish), see "Releasing" in AGENTS.md.
+# an agent (npm stage publish), see "Publishing" in AGENTS.md.
 #
-# macOS arm64 + x64 are built on macos-latest (Apple Silicon).
+# macOS arm64 + x64 are built on macos-15 (Apple Silicon).
+# TODO: move back to macos-latest once Zig links against the macOS 26 SDK;
+# zig 0.15.2 fails there with undefined libSystem symbols (_exit, _malloc...).
 # Zig cross-compiles x86_64-macos from ARM fine since both
 # use the same macOS SDK. macos-13 (Intel) runners are retired.
 #
@@ -29,7 +31,7 @@ concurrency:
 
 jobs:
   build-macos:
-    runs-on: macos-latest
+    runs-on: macos-15
 
     steps:
       - uses: actions/checkout@v4
