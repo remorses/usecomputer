@@ -1,5 +1,6 @@
-# CI for usecomputer: build native Zig binaries per platform,
-# then publish to npm on push to main.
+# CI for usecomputer: build native Zig binaries per platform and upload
+# them as artifacts. Releases are staged on npm from these artifacts by
+# an agent (npm stage publish), see "Releasing" in AGENTS.md.
 #
 # macOS arm64 + x64 are built on macos-latest (Apple Silicon).
 # Zig cross-compiles x86_64-macos from ARM fine since both
@@ -14,8 +15,6 @@
 # win32-x64 is built on windows-latest.
 #
 # Each platform also builds the C API shared library (libusecomputer_c).
-# On publish, all executables and libraries are uploaded to the
-# matching GitHub release (v$VERSION).
 
 name: usecomputer CI
 
@@ -49,7 +48,7 @@ jobs:
         run: npm install -g pnpm
 
       - name: Install dependencies
-        run: pnpm install
+        run: pnpm install --allow-build=esbuild
 
       - name: Build native darwin-arm64
         run: pnpm tsx scripts/build.ts darwin-arm64
@@ -112,7 +111,7 @@ jobs:
         run: npm install -g pnpm
 
       - name: Install dependencies
-        run: pnpm install
+        run: pnpm install --allow-build=esbuild
 
       - name: Build native linux-x64
         run: pnpm tsx scripts/build.ts linux-x64
@@ -154,7 +153,7 @@ jobs:
         run: npm install -g pnpm
 
       - name: Install dependencies
-        run: pnpm install
+        run: pnpm install --allow-build=esbuild
 
       - name: Build native linux-arm64
         run: pnpm tsx scripts/build.ts linux-arm64
@@ -191,7 +190,7 @@ jobs:
         run: npm install -g pnpm
 
       - name: Install dependencies
-        run: pnpm install
+        run: pnpm install --allow-build=esbuild
 
       - name: Build native win32-x64
         run: pnpm tsx scripts/build.ts win32-x64
@@ -216,116 +215,3 @@ jobs:
         with:
           name: native-win32-x64
           path: dist/win32-x64/
-
-  publish:
-    needs: [build-macos, build-linux, build-linux-arm64, build-windows]
-    runs-on: ubuntu-latest
-    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
-    permissions:
-      contents: write  # needed for gh release upload
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Setup Node.js
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-          registry-url: "https://registry.npmjs.org"
-
-      - name: Install pnpm
-        run: npm install -g pnpm
-
-      - name: Install dependencies
-        run: pnpm install
-
-      - name: Build TypeScript
-        run: pnpm build
-
-      - name: Download darwin-arm64
-        uses: actions/download-artifact@v4
-        with:
-          name: native-darwin-arm64
-          path: dist/darwin-arm64/
-
-      - name: Download darwin-x64
-        uses: actions/download-artifact@v4
-        with:
-          name: native-darwin-x64
-          path: dist/darwin-x64/
-
-      - name: Download linux-x64
-        uses: actions/download-artifact@v4
-        with:
-          name: native-linux-x64
-          path: dist/linux-x64/
-
-      - name: Download linux-arm64
-        uses: actions/download-artifact@v4
-        with:
-          name: native-linux-arm64
-          path: dist/linux-arm64/
-
-      - name: Download win32-x64
-        uses: actions/download-artifact@v4
-        with:
-          name: native-win32-x64
-          path: dist/win32-x64/
-
-      - name: List dist contents
-        run: ls -laR dist/
-
-      - name: Check if version is already published
-        id: version-check
-        run: |
-          PACKAGE_VERSION=$(node -p "require('./package.json').version")
-          PUBLISHED_VERSION=$(npm show usecomputer version 2>/dev/null || echo "0.0.0")
-          echo "package_version=$PACKAGE_VERSION" >> "$GITHUB_OUTPUT"
-          echo "published_version=$PUBLISHED_VERSION" >> "$GITHUB_OUTPUT"
-          if [ "$PACKAGE_VERSION" = "$PUBLISHED_VERSION" ]; then
-            echo "skip=true" >> "$GITHUB_OUTPUT"
-            echo "Version $PACKAGE_VERSION already published, skipping"
-          else
-            echo "skip=false" >> "$GITHUB_OUTPUT"
-            echo "Will publish $PACKAGE_VERSION (current: $PUBLISHED_VERSION)"
-          fi
-
-      - name: Publish to npm
-        if: steps.version-check.outputs.skip == 'false'
-        run: npm publish --access public
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-
-      - name: Upload binaries to GitHub Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          VERSION="${{ steps.version-check.outputs.package_version }}"
-          TAG="v${VERSION}"
-
-          # Check if this release tag exists, skip upload if not
-          if ! gh release view "$TAG" &>/dev/null; then
-            echo "No release found for ${TAG}, skipping upload"
-            exit 0
-          fi
-
-          # Create platform tarballs (exe + c-api lib + header)
-          for platform in darwin-arm64 darwin-x64 linux-x64 linux-arm64; do
-            tar -czf "usecomputer-${TAG}-${platform}.tar.gz" -C "dist/${platform}" .
-          done
-
-          # Create zip for Windows
-          (cd dist/win32-x64 && zip -r "../../usecomputer-${TAG}-win32-x64.zip" .)
-
-          # Upload header separately (platform-independent)
-          cp dist/darwin-arm64/usecomputer.h usecomputer.h
-
-          echo "Uploading release assets to ${TAG}..."
-          gh release upload "$TAG" \
-            "usecomputer-${TAG}-darwin-arm64.tar.gz" \
-            "usecomputer-${TAG}-darwin-x64.tar.gz" \
-            "usecomputer-${TAG}-linux-x64.tar.gz" \
-            "usecomputer-${TAG}-linux-arm64.tar.gz" \
-            "usecomputer-${TAG}-win32-x64.zip" \
-            usecomputer.h \
-            --clobber

@@ -212,50 +212,43 @@ pnpm tsx src/cli.ts press "alt+tab"
 
 ## Publishing
 
-**NEVER run `npm publish`, `pnpm publish`, or any publish command locally.**
-Local builds only produce macOS binaries. The published package must include
-Linux binaries too, which require building on an actual Linux runner with
-X11/Xext/Xtst/png headers. Only CI can produce a correct release.
-
-To release:
-
-1. Add a `.changeset/*.md` file describing the changes (load `changesets` skill for format)
-2. Commit and push to `main`
-4. GitHub Actions CI (`ci.yml`) builds all artifacts and publishes
-
-CI builds three artifact types per platform (macOS arm64/x64, Linux
-arm64/x64, Windows x64):
+**Never publish a locally built `dist/`.** Local builds only produce macOS
+binaries. Linux binaries need a Linux runner with X11/Xext/Xtst/png headers.
+CI (`ci.yml`) builds every platform and uploads one artifact per platform
+(`native-<platform>`), each with:
 
 - **N-API library** (`usecomputer.node`) — for Node.js consumption via npm
 - **Standalone executable** (`usecomputer`) — no Node.js required
-- **C API shared library** (`libusecomputer_c.dylib`/`.so`/`.dll`) — for
-  FFI from any language (Julia, Python, Ruby, etc.)
+- **C API shared library** (`libusecomputer_c.dylib`/`.so`/`.dll`) and
+  `usecomputer.h` — for FFI from any language
 
-On version bump the publish job:
-
-1. Publishes the npm package (with `.node` binaries for all platforms)
-2. Uploads platform archives to the GitHub release at tag `v$VERSION`:
-   - `usecomputer-v{VERSION}-{platform}.tar.gz` (unix) / `.zip` (windows)
-   - `usecomputer.h` (platform-independent C header)
-
-Each archive contains the standalone exe, N-API `.node`, C API shared
-library, and the header. The GitHub release must already exist (created
-manually or by a prior workflow) — CI only uploads assets, it does not
-create the release.
-
-The CI publish job checks whether the version is already on npm and skips if
-so. This means you can push multiple commits to `main` and only the version
-bump commit triggers an actual publish and release upload.
-
-**After pushing a version bump, ALWAYS watch CI to confirm it publishes
-successfully:**
+The release is **staged on npm from those artifacts** (load the `npm-publish`
+skill for the stage token and the approval):
 
 ```bash
-gh run watch --exit-status
+# 1. bump package.json, write CHANGELOG.md, commit, push to main, wait for CI
+gh run watch <run-id> --exit-status
+
+# 2. replace dist/ platform folders with the CI artifacts, then build TS
+for p in darwin-arm64 darwin-x64 linux-x64 linux-arm64 win32-x64; do
+  rm -rf "dist/$p" && gh run download <run-id> -n "native-$p" -D "dist/$p"
+done
+pnpm build
+pnpm pack --dry-run | grep -E 'dist/(linux|darwin|win32)'   # every platform listed
+
+# 3. stage. CI=1 skips prepublishOnly, which would rebuild macOS binaries locally
+CI=1 npmrun pnpm stage publish --access public --no-git-checks
 ```
 
-Report the result to the user. Do not consider the release done until CI
-is green and the publish step has completed.
+Then approve it on npmjs.com (the `approving-passkeys` skill handles the
+passkey), wait until the version is live, tag `v$VERSION`, and create the
+GitHub release with the platform archives:
+
+```bash
+for p in darwin-arm64 darwin-x64 linux-x64 linux-arm64; do tar -czf "tmp/usecomputer-v$V-$p.tar.gz" -C "dist/$p" .; done
+(cd dist/win32-x64 && zip -qr "../../tmp/usecomputer-v$V-win32-x64.zip" .)
+gh release create "v$V" tmp/usecomputer-v$V-* dist/darwin-arm64/usecomputer.h --title "v$V" --notes '...' --latest
+```
 
 ## Website
 
