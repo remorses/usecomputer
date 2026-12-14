@@ -4,6 +4,20 @@
 
 All notable changes to `usecomputer` will be documented in this file.
 
+## 0.2.0
+
+1. **macOS commands now fail when a permission is missing** — before, input commands without Accessibility did nothing and still exited 0, and screenshots without Screen Recording showed only the wallpaper. Now `click`, `type`, `press`, `scroll`, `drag`, `hover`, `mouse` and `set-value` exit 1 with `PERMISSION_DENIED`, and so does `screenshot`. The message names the System Settings pane to fix.
+
+2. **Added `set-value`** — sets the focused field's value through Accessibility. macOS password sheets, like the one a passkey shows when the site requires user verification, drop typed keys. They accept this. Pipe secrets with `--stdin` so they never appear in argv:
+
+   ```bash
+   security find-generic-password -a me -s mac-login -w | usecomputer set-value --stdin --confirm --pid 36717
+   ```
+
+   `--pid` targets the focused field of one app (`ownerPid` from `window list --json`). Passkey sheets need it: the system-wide focus query fails there.
+
+3. **Fixed `screenshot --window` coord-maps on macOS** — window captures included the window shadow, so the image was larger than the window bounds and clicks landed off target. Sheets (passkey and password dialogs) captured their parent window instead. Shadows are now omitted, and when the image does not match the window bounds, the window's screen region is captured instead.
+
 ## 0.1.11
 
 1. **Fixed macOS `screenshot --window` captures for non-frontmost apps and multi-display setups** — window-scoped screenshots now use the native macOS `screencapture -l<window-id>` path, which correctly captures windows like Finder, Preview, Slack, and Chrome even when CoreGraphics window capture is unreliable. Region screenshots also now translate desktop-global coordinates into display-local coordinates before cropping secondary displays:
