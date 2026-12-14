@@ -43,7 +43,7 @@ truncate the output.
 
 ## Setup
 
-usecomputer 0.2.0 or newer. The app that runs the agent (Terminal, Ghostty, the agent
+usecomputer 0.3.0 or newer (`set-value`, `wake`). The app that runs the agent (Terminal, Ghostty, the agent
 app) needs **Accessibility** and **Screen Recording** in System Settings > Privacy &
 Security. Without them usecomputer exits with `PERMISSION_DENIED`.
 
@@ -62,6 +62,13 @@ security find-generic-password -a "$USER" -s mac-login >/dev/null && echo stored
 ```
 
 ## Flow
+
+0. Wake the screen. A sleeping display marks the session locked: screenshots show only
+   the lock screen and every command fails with `SCREEN_LOCKED`. Do not wait for the user:
+
+   ```bash
+   usecomputer wake --json   # {"wasLocked":true} → awake. SCREEN_LOCKED here = real password lock, ask the user
+   ```
 
 1. Start the request in the page, for example with playwriter. The tab must be the
    **visible** tab of its window, otherwise Chrome fails with `NotAllowedError` ("page
@@ -90,15 +97,40 @@ security find-generic-password -a "$USER" -s mac-login >/dev/null && echo stored
    usecomputer click -x 849 -y 574 --coord-map "379,488,486,320,972,640"
    ```
 
-4. If the password sheet appears (the site requires user verification), fill and confirm
-   it. Pass the browser's `ownerPid`:
+4. If the password sheet appears (the site requires user verification), fill it, check the
+   dots in a screenshot, then click **Unlock**. Pass the browser's `ownerPid`:
 
    ```bash
-   security find-generic-password -a "$USER" -s mac-login -w | usecomputer set-value --stdin --confirm --pid 36717
+   security find-generic-password -a "$USER" -s mac-login -w | usecomputer set-value --stdin --pid 728
+   usecomputer screenshot ./tmp/password.png --window 3824 --json   # field shows dots
+   usecomputer click -x 376 -y 586 --coord-map "1022,486,260,323,520,646"   # Unlock
    ```
+
+   Prefer the Unlock click over `set-value --confirm`: on npm a confirmed sheet once closed
+   while the page stayed on "Verifying...", and the Unlock click worked on the retry.
 
 5. Verify in the page (success text, signed-in URL, next step of the flow). In page logs
    the `authenticatorData` flags byte (index 32) has `0x04` set when verification happened.
+
+## Example: approve a staged npm release
+
+npm asks for 2FA when approving a staged version on
+`https://www.npmjs.com/settings/<npm-user>/staged-packages`:
+
+```bash
+usecomputer wake --json
+# playwriter, in the user's signed-in Chrome tab:
+#   await page.bringToFront()
+#   await page.getByRole('button', { name: 'Approve usecomputer@0.2.0' }).click()
+#   await page.getByRole('button', { name: 'Use security key' }).click()
+usecomputer window list --json | jq -c '.[] | select(.ownerName == "Google Chrome" and .title == "") | {id, ownerPid, x, y, width, height}'
+# "Sign In" sheet (486 × 312): screenshot, check it says npmjs.com, click Continue
+# password sheet (260 × 323): set-value from Keychain, click Unlock
+```
+
+The page then redirects to `staged-packages/?approvedStageId=<id>` with the alert
+"<name>@<version> published successfully". If Chrome shows "Something went wrong · The
+request timed out", click its Close button and press "Use security key" again.
 
 ## Example: test on webauthn.io
 

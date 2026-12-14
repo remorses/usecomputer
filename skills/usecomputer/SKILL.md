@@ -260,6 +260,9 @@ output.
 4. **`PERMISSION_DENIED` on macOS** — input commands need Accessibility and
    `screenshot` needs Screen Recording for the app that runs usecomputer
    (System Settings > Privacy & Security). Grant it to the terminal or agent app.
+   `SCREEN_LOCKED` means the display is asleep or the screen is locked: run
+   `usecomputer wake`. If wake also fails with `SCREEN_LOCKED`, the Mac needs
+   the login password and only the user can unlock it.
 
 5. **X11 errors on Linux** — ensure `DISPLAY` is set. For XWayland, screenshot
    falls back to XGetImage automatically if XShm fails.
