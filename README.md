@@ -38,7 +38,7 @@ npm install -g usecomputer
 If you use an AI coding agent (OpenCode, Claude Code, etc.), install the **usecomputer skill** so the agent knows how to use the CLI correctly:
 
 ```bash
-npx skills add remorses/usecomputer
+npx -y skills add remorses/usecomputer -g -y
 ```
 
 The skill teaches the **screenshot → act → screenshot** feedback loop, coord-map usage, and window-scoped screenshot workflow.
