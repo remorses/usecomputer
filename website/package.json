@@ -13,7 +13,7 @@
     "typegen": "wrangler types"
   },
   "dependencies": {
-    "@cloudflare/vite-plugin": "1.35.0",
+    "@cloudflare/vite-plugin": "1.72.2",
     "@holocron.so/vite": "^0.39.2",
     "react": "19.3.1",
     "react-dom": "19.3.1",
@@ -24,7 +24,7 @@
     "@types/react-dom": "^19.2.3",
     "typescript": "^5.8.3",
     "vite": "^8.2.1",
-    "wrangler": "4.92.0"
+    "wrangler": "4.173.1"
   },
   "engines": {
     "node": ">=18.0.0"
