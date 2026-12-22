@@ -50,11 +50,14 @@ const ax = if (builtin.target.os.tag == .macos) struct {
     extern fn AXUIElementPerformAction(element: Element, action: c.CFStringRef) i32;
 } else struct {};
 
-// IOKit power management, declared by hand like `ax`.
+// IOKit power management and registry, declared by hand like `ax`.
 const iokit = if (builtin.target.os.tag == .macos) struct {
     const user_active_local: u32 = 0; // kIOPMUserActiveLocal
     extern fn IOPMAssertionDeclareUserActivity(name: c.CFStringRef, user_type: u32, assertion_id: *u32) i32;
     extern fn IOPMAssertionRelease(assertion_id: u32) i32;
+    extern fn IORegistryGetRootEntry(main_port: u32) u32;
+    extern fn IORegistryEntryCreateCFProperty(entry: u32, key: c.CFStringRef, allocator: c.CFAllocatorRef, options: u32) c.CFTypeRef;
+    extern fn IOObjectRelease(object: u32) i32;
 } else struct {};
 
 const mac_keycode = struct {
@@ -217,12 +220,31 @@ fn macosInputError(command: []const u8) ?CommandResult {
     return null;
 }
 
-// True while loginwindow covers the session: a real lock, and also a sleeping
-// display, which macOS marks as locked even when no password is required.
+// True while loginwindow covers the console session: a real lock, a sleeping
+// display (macOS marks it locked even when no password is required), or nobody
+// logged in. Read from the IORegistry because CGSessionCopyCurrentDictionary
+// returns null outside the GUI session, for example over SSH.
 fn macosSessionLocked() bool {
-    const session = c.CGSessionCopyCurrentDictionary() orelse return false;
-    defer c.CFRelease(session);
-    const key = createCfString("CGSSessionScreenIsLocked") catch return false;
+    const root = iokit.IORegistryGetRootEntry(0);
+    defer _ = iokit.IOObjectRelease(root);
+    const users_key = createCfString("IOConsoleUsers") catch return true;
+    defer c.CFRelease(users_key);
+    const users = iokit.IORegistryEntryCreateCFProperty(root, users_key, null, 0) orelse return true;
+    defer c.CFRelease(users);
+    if (c.CFGetTypeID(users) != c.CFArrayGetTypeID()) return true;
+
+    const sessions: c.CFArrayRef = @ptrCast(users);
+    var index: c.CFIndex = 0;
+    while (index < c.CFArrayGetCount(sessions)) : (index += 1) {
+        const session: c.CFDictionaryRef = @ptrCast(c.CFArrayGetValueAtIndex(sessions, index) orelse continue);
+        if (!sessionFlag(session, "kCGSSessionOnConsoleKey")) continue;
+        return sessionFlag(session, "CGSSessionScreenIsLocked") or !sessionFlag(session, "kCGSessionLoginDoneKey");
+    }
+    return true;
+}
+
+fn sessionFlag(session: c.CFDictionaryRef, name: []const u8) bool {
+    const key = createCfString(name) catch return false;
     defer c.CFRelease(key);
     const value = c.CFDictionaryGetValue(session, key) orelse return false;
     return c.CFBooleanGetValue(@ptrCast(value)) != 0;
